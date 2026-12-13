@@ -1,56 +1,66 @@
 import { NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
-import { connectDB } from '@/lib/mongodb';
-import { verifyToken } from '@/lib/jwt';
-import Post from '@/lib/models/Post';
+import { createClient } from '@/lib/supabase/server';
 
 export async function POST(
     _req: Request,
     { params }: { params: Promise<{ id: string }> }
 ) {
     try {
-        const cookieStore = await cookies();
-        const token = cookieStore.get('mb_token')?.value;
-        const payload = token ? verifyToken(token) : null;
+        const supabase = await createClient();
+        const {
+            data: { user },
+            error: authError,
+        } = await supabase.auth.getUser();
 
-        if (!payload) {
+        if (authError || !user) {
             return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
         }
 
-        const userId = (payload as any).userId || (payload as any).id;
-        if (!userId) {
-            return NextResponse.json({ success: false, error: 'User ID not found' }, { status: 400 });
-        }
+        const { id: postId } = await params;
 
-        await connectDB();
-        const { id } = await params;
-        const post = await Post.findById(id);
+        const { data: existingLike } = await supabase
+            .from('post_likes')
+            .select('user_id')
+            .eq('post_id', postId)
+            .eq('user_id', user.id)
+            .maybeSingle();
 
-        if (!post) {
-            return NextResponse.json({ success: false, error: 'Post not found' }, { status: 404 });
-        }
+        if (existingLike) {
+            const { error } = await supabase
+                .from('post_likes')
+                .delete()
+                .eq('post_id', postId)
+                .eq('user_id', user.id);
 
-        // Initialize likes if it doesn't exist (it should due to schema default)
-        if (!post.likes) post.likes = [];
-
-        const likedIndex = post.likes.indexOf(userId);
-        if (likedIndex > -1) {
-            // Unlike: remove userId
-            post.likes.splice(likedIndex, 1);
+            if (error) {
+                console.error('Unlike error:', error);
+                return NextResponse.json({ success: false, error: 'Failed to toggle like' }, { status: 500 });
+            }
         } else {
-            // Like: add userId
-            post.likes.push(userId);
+            const { error } = await supabase
+                .from('post_likes')
+                .insert({ post_id: postId, user_id: user.id });
+
+            if (error) {
+                console.error('Like error:', error);
+                return NextResponse.json({ success: false, error: 'Failed to toggle like' }, { status: 500 });
+            }
         }
 
-        await post.save();
+        const { data: allLikes } = await supabase
+            .from('post_likes')
+            .select('user_id')
+            .eq('post_id', postId);
+
+        const likes = (allLikes ?? []).map((l) => l.user_id);
 
         return NextResponse.json({
             success: true,
-            likes: post.likes,
-            likeCount: post.likes.length,
-            isLiked: post.likes.includes(userId)
+            likes,
+            likeCount: likes.length,
+            isLiked: likes.includes(user.id),
         });
-    } catch (error: any) {
+    } catch (error) {
         console.error('POST /api/posts/[id]/like error:', error);
         return NextResponse.json({ success: false, error: 'Failed to toggle like' }, { status: 500 });
     }

@@ -1,42 +1,19 @@
 import { NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
-import { connectDB } from '@/lib/mongodb';
-import { verifyToken } from '@/lib/jwt';
-import Post from '@/lib/models/Post';
-import User from '@/lib/models/User';
+import { createClient } from '@/lib/supabase/server';
 
 export async function POST(
     request: Request,
     { params }: { params: Promise<{ id: string }> }
 ) {
     try {
-        const cookieStore = await cookies();
-        const token = cookieStore.get('mb_token')?.value;
-        const payload = token ? verifyToken(token) : null;
+        const supabase = await createClient();
+        const {
+            data: { user },
+            error: authError,
+        } = await supabase.auth.getUser();
 
-        if (!payload) {
+        if (authError || !user) {
             return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
-        }
-
-        const userId = (payload as any).userId || (payload as any).id;
-        if (!userId) {
-            return NextResponse.json({ success: false, error: 'User ID not found' }, { status: 400 });
-        }
-
-        await connectDB();
-
-        const { id } = await params;
-        const [post, user] = await Promise.all([
-            Post.findById(id),
-            User.findById(userId).lean()
-        ]);
-
-        if (!post) {
-            return NextResponse.json({ success: false, error: 'Post not found' }, { status: 404 });
-        }
-
-        if (!user) {
-            return NextResponse.json({ success: false, error: 'User not found' }, { status: 404 });
         }
 
         const { text } = await request.json();
@@ -44,26 +21,47 @@ export async function POST(
             return NextResponse.json({ success: false, error: 'Comment text is required' }, { status: 400 });
         }
 
-        // Add the comment
-        const newComment = {
-            userId,
-            userName: (user as any).name || 'User',
-            userAvatar: (user as any).avatar || '',
-            text,
-            createdAt: new Date(),
-        };
+        const { id: postId } = await params;
 
-        // Initialize comments if it doesn't exist
-        if (!post.comments) post.comments = [];
+        const { data: profile } = await supabase
+            .from('profiles')
+            .select('name, avatar')
+            .eq('id', user.id)
+            .maybeSingle();
 
-        post.comments.push(newComment);
-        await post.save();
+        const { error } = await supabase.from('post_comments').insert({
+            post_id: postId,
+            user_id: user.id,
+            user_name: profile?.name || user.user_metadata?.name || 'User',
+            user_avatar: profile?.avatar || '',
+            text: text.trim(),
+        });
+
+        if (error) {
+            console.error('POST /api/posts/[id]/comments error:', error);
+            return NextResponse.json({ success: false, error: 'Failed to add comment' }, { status: 500 });
+        }
+
+        const { data: allComments } = await supabase
+            .from('post_comments')
+            .select('id, user_id, user_name, user_avatar, text, created_at')
+            .eq('post_id', postId)
+            .order('created_at', { ascending: true });
+
+        const comments = (allComments ?? []).map((c) => ({
+            id: c.id,
+            userId: c.user_id,
+            userName: c.user_name,
+            userAvatar: c.user_avatar,
+            text: c.text,
+            createdAt: c.created_at,
+        }));
 
         return NextResponse.json({
             success: true,
-            comments: post.comments,
+            comments,
         });
-    } catch (error: any) {
+    } catch (error) {
         console.error('POST /api/posts/[id]/comments error:', error);
         return NextResponse.json({ success: false, error: 'Failed to add comment' }, { status: 500 });
     }

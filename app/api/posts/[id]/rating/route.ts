@@ -1,25 +1,19 @@
 import { NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
-import { connectDB } from '@/lib/mongodb';
-import { verifyToken } from '@/lib/jwt';
-import Post from '@/lib/models/Post';
+import { createClient } from '@/lib/supabase/server';
 
 export async function POST(
     request: Request,
     { params }: { params: Promise<{ id: string }> }
 ) {
     try {
-        const cookieStore = await cookies();
-        const token = cookieStore.get('mb_token')?.value;
-        const payload = token ? verifyToken(token) : null;
+        const supabase = await createClient();
+        const {
+            data: { user },
+            error: authError,
+        } = await supabase.auth.getUser();
 
-        if (!payload) {
+        if (authError || !user) {
             return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
-        }
-
-        const userId = (payload as any).userId || (payload as any).id;
-        if (!userId) {
-            return NextResponse.json({ success: false, error: 'User ID not found' }, { status: 400 });
         }
 
         const { rating } = await request.json();
@@ -27,41 +21,40 @@ export async function POST(
             return NextResponse.json({ success: false, error: 'Invalid rating. Must be between 1 and 5.' }, { status: 400 });
         }
 
-        await connectDB();
-        const { id } = await params;
-        const post = await Post.findById(id);
+        const { id: postId } = await params;
 
-        if (!post) {
-            return NextResponse.json({ success: false, error: 'Post not found' }, { status: 404 });
+        const { error } = await supabase
+            .from('post_ratings')
+            .upsert(
+                { post_id: postId, user_id: user.id, rating },
+                { onConflict: 'post_id,user_id' }
+            );
+
+        if (error) {
+            console.error('POST /api/posts/[id]/rating error:', error);
+            return NextResponse.json({ success: false, error: 'Failed to submit rating' }, { status: 500 });
         }
 
-        // Initialize ratings if it doesn't exist
-        if (!post.ratings) post.ratings = [];
+        const { data: allRatings } = await supabase
+            .from('post_ratings')
+            .select('user_id, rating')
+            .eq('post_id', postId);
 
-        // Check if the user already rated
-        const existingRatingIndex = post.ratings.findIndex((r: any) => r.userId === userId);
+        const ratings = (allRatings ?? []).map((r) => ({
+            userId: r.user_id,
+            rating: r.rating,
+        }));
 
-        if (existingRatingIndex > -1) {
-            // Update existing rating
-            post.ratings[existingRatingIndex].rating = rating;
-        } else {
-            // Add new rating
-            post.ratings.push({ userId, rating });
-        }
-
-        await post.save();
-
-        // Calculate average for response
-        const totalRating = post.ratings.reduce((acc: number, r: any) => acc + r.rating, 0);
-        const averageRating = post.ratings.length > 0 ? (totalRating / post.ratings.length).toFixed(1) : "0";
+        const totalRating = ratings.reduce((acc, r) => acc + r.rating, 0);
+        const averageRating = ratings.length > 0 ? Number((totalRating / ratings.length).toFixed(1)) : 0;
 
         return NextResponse.json({
             success: true,
-            ratings: post.ratings,
-            ratingCount: post.ratings.length,
-            averageRating: Number(averageRating)
+            ratings,
+            ratingCount: ratings.length,
+            averageRating,
         });
-    } catch (error: any) {
+    } catch (error) {
         console.error('POST /api/posts/[id]/rating error:', error);
         return NextResponse.json({ success: false, error: 'Failed to submit rating' }, { status: 500 });
     }

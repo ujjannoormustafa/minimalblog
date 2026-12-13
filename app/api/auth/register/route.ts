@@ -1,12 +1,8 @@
 import { NextResponse } from 'next/server';
-import bcrypt from 'bcryptjs';
-import { connectDB } from '@/lib/mongodb';
-import User from '@/lib/models/User';
-import { signToken } from '@/lib/jwt';
+import { createClient } from '@/lib/supabase/server';
 
 export async function POST(request: Request) {
     try {
-        await connectDB();
         const { name, email, password } = await request.json();
 
         if (!name?.trim() || !email?.trim() || !password?.trim()) {
@@ -16,30 +12,57 @@ export async function POST(request: Request) {
             return NextResponse.json({ success: false, error: 'Password must be at least 6 characters.' }, { status: 400 });
         }
 
-        const existing = await User.findOne({ email: email.toLowerCase() });
-        if (existing) {
-            return NextResponse.json({ success: false, error: 'An account with this email already exists.' }, { status: 409 });
-        }
+        const supabase = await createClient();
+        const normalizedEmail = email.trim().toLowerCase();
+        const trimmedName = name.trim();
 
-        const hashed = await bcrypt.hash(password, 12);
-        const user = await User.create({ name: name.trim(), email: email.toLowerCase(), password: hashed });
-
-        const token = signToken({ userId: user._id.toString(), email: user.email, name: user.name });
-
-        const res = NextResponse.json({
-            success: true,
-            user: { id: user._id.toString(), name: user.name, email: user.email, avatar: user.avatar },
-        }, { status: 201 });
-
-        res.cookies.set('mb_token', token, {
-            httpOnly: true,
-            secure: process.env.NODE_ENV === 'production',
-            sameSite: 'lax',
-            maxAge: 60 * 60 * 24 * 7, // 7 days
-            path: '/',
+        const { data, error } = await supabase.auth.signUp({
+            email: normalizedEmail,
+            password,
+            options: {
+                data: {
+                    name: trimmedName,
+                    avatar: '',
+                    bio: '',
+                },
+            },
         });
 
-        return res;
+        if (error) {
+            const isDuplicate = error.message.toLowerCase().includes('already registered');
+            return NextResponse.json(
+                { success: false, error: isDuplicate ? 'An account with this email already exists.' : error.message },
+                { status: isDuplicate ? 409 : 400 }
+            );
+        }
+
+        if (!data.user) {
+            return NextResponse.json({ success: false, error: 'Registration failed. Please try again.' }, { status: 500 });
+        }
+
+        if (!data.session) {
+            return NextResponse.json(
+                {
+                    success: false,
+                    error: 'Account created! Please check your email to confirm your account, then sign in.',
+                },
+                { status: 200 }
+            );
+        }
+
+        return NextResponse.json(
+            {
+                success: true,
+                user: {
+                    id: data.user.id,
+                    name: trimmedName,
+                    email: data.user.email ?? normalizedEmail,
+                    avatar: '',
+                    bio: '',
+                },
+            },
+            { status: 201 }
+        );
     } catch (err) {
         console.error('POST /api/auth/register error:', err);
         return NextResponse.json({ success: false, error: 'Registration failed. Please try again.' }, { status: 500 });

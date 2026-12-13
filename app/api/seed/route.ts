@@ -1,24 +1,26 @@
 import { NextResponse } from 'next/server';
-import { connectDB } from '@/lib/mongodb';
-import Post from '@/lib/models/Post';
-import { POSTS } from '@/app/data';
+import { createClient } from '@/lib/supabase/server';
+import { mapPostRow, POST_SELECT, SupabasePostRow } from '@/lib/supabase/posts';
 
-// GET /api/seed — seeds the DB with static posts (run once)
+// GET /api/seed — returns current seeded posts count in Supabase
 export async function GET() {
     try {
-        await connectDB();
+        const supabase = await createClient();
+        const { data, error } = await supabase
+            .from('posts')
+            .select(POST_SELECT)
+            .order('created_at', { ascending: false });
 
-        // Clear existing posts
-        await Post.deleteMany({});
+        if (error) {
+            console.error('Seed check error:', error);
+            return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+        }
 
-        // Insert all static posts (strip the `id` field, let MongoDB create _id)
-        const postsToInsert = POSTS.map(({ id: _id, ...rest }) => rest);
-        const inserted = await Post.insertMany(postsToInsert);
-
+        const posts = ((data ?? []) as unknown as SupabasePostRow[]).map(mapPostRow);
         return NextResponse.json({
             success: true,
-            message: `Seeded ${inserted.length} posts into MongoDB.`,
-            data: inserted,
+            message: `Found ${posts.length} posts in Supabase.`,
+            data: posts,
         });
     } catch (error) {
         console.error('Seed error:', error);

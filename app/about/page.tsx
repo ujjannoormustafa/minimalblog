@@ -1,10 +1,9 @@
 import Header from '../components/Header';
 import Link from 'next/link';
 import type { Metadata } from 'next';
-import { cookies } from 'next/headers';
-import { verifyToken } from '@/lib/jwt';
-import { connectDB } from '@/lib/mongodb';
-import User from '@/lib/models/User';
+import { createClient } from '@/lib/supabase/server';
+
+export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
     title: 'About — MinimalBlog',
@@ -19,19 +18,6 @@ const MISSION = [
 ];
 
 export default async function AboutPage() {
-    // Determine current user from cookie
-    let currentUserId = null;
-    try {
-        const cookieStore = await cookies();
-        const token = cookieStore.get('mb_token')?.value;
-        if (token) {
-            const payload = verifyToken(token);
-            if (payload) currentUserId = payload.userId;
-        }
-    } catch (e) {
-        console.error("Auth error in About page:", e);
-    }
-
     interface TeamMember {
         id: string;
         name: string;
@@ -40,22 +26,30 @@ export default async function AboutPage() {
         role: string;
     }
 
-    // Fetch all users
     let teamMembers: TeamMember[] = [];
     try {
-        await connectDB();
-        const users = await User.find({}).select('-password').lean();
-        teamMembers = users
-            .filter((u: any) => u._id.toString() !== currentUserId)
-            .map((u: any) => ({
-                id: u._id.toString(),
+        const supabase = await createClient();
+        const {
+            data: { user },
+        } = await supabase.auth.getUser();
+        const currentUserId = user?.id ?? null;
+
+        const { data: users } = await supabase
+            .from('profiles')
+            .select('id, name, avatar, bio')
+            .order('created_at', { ascending: false });
+
+        teamMembers = (users ?? [])
+            .filter((u) => u.id !== currentUserId)
+            .map((u) => ({
+                id: u.id,
                 name: u.name,
                 avatar: u.avatar,
                 bio: u.bio,
-                role: 'Writer'
+                role: 'Writer',
             }));
     } catch (e) {
-        console.error("DB error in About page:", e);
+        console.error('DB error in About page:', e);
     }
 
     return (

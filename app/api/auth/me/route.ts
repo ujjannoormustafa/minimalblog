@@ -1,25 +1,33 @@
 import { NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
-import { verifyToken } from '@/lib/jwt';
-import { connectDB } from '@/lib/mongodb';
-import User from '@/lib/models/User';
+import { createClient } from '@/lib/supabase/server';
 
 export async function GET() {
     try {
-        const cookieStore = await cookies();
-        const token = cookieStore.get('mb_token')?.value;
-        if (!token) return NextResponse.json({ success: false, user: null });
+        const supabase = await createClient();
+        const {
+            data: { user },
+            error,
+        } = await supabase.auth.getUser();
 
-        const payload = verifyToken(token);
-        if (!payload) return NextResponse.json({ success: false, user: null });
+        if (error || !user) {
+            return NextResponse.json({ success: false, user: null });
+        }
 
-        await connectDB();
-        const user = await User.findById(payload.userId).select('-password').lean();
-        if (!user) return NextResponse.json({ success: false, user: null });
+        const { data: profile } = await supabase
+            .from('profiles')
+            .select('id, name, email, avatar, bio')
+            .eq('id', user.id)
+            .maybeSingle();
 
         return NextResponse.json({
             success: true,
-            user: { id: (user as any)._id.toString(), name: (user as any).name, email: (user as any).email, avatar: (user as any).avatar, bio: (user as any).bio },
+            user: {
+                id: user.id,
+                name: profile?.name ?? user.user_metadata?.name ?? user.email?.split('@')[0] ?? 'User',
+                email: profile?.email ?? user.email ?? '',
+                avatar: profile?.avatar ?? '',
+                bio: profile?.bio ?? '',
+            },
         });
     } catch {
         return NextResponse.json({ success: false, user: null });
@@ -28,32 +36,46 @@ export async function GET() {
 
 export async function PATCH(request: Request) {
     try {
-        const cookieStore = await cookies();
-        const token = cookieStore.get('mb_token')?.value;
-        if (!token) return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+        const supabase = await createClient();
+        const {
+            data: { user },
+            error: authError,
+        } = await supabase.auth.getUser();
 
-        const payload = verifyToken(token);
-        if (!payload) return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+        if (authError || !user) {
+            return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+        }
 
         const { name, avatar, bio } = await request.json();
+        const updates: Record<string, string> = {};
+        if (name !== undefined) updates.name = String(name);
+        if (avatar !== undefined) updates.avatar = String(avatar);
+        if (bio !== undefined) updates.bio = String(bio);
 
-        await connectDB();
-        const user = await User.findById(payload.userId);
-        if (!user) return NextResponse.json({ success: false, error: 'User not found' }, { status: 404 });
+        const { data: updated, error } = await supabase
+            .from('profiles')
+            .update(updates)
+            .eq('id', user.id)
+            .select('id, name, email, avatar, bio')
+            .single();
 
-        if (name !== undefined) user.name = name;
-        if (avatar !== undefined) user.avatar = avatar;
-        if (bio !== undefined) user.bio = bio;
-
-        await user.save();
+        if (error || !updated) {
+            console.error('Update profile error:', error);
+            return NextResponse.json({ success: false, error: 'Failed to update profile' }, { status: 500 });
+        }
 
         return NextResponse.json({
             success: true,
-            user: { id: user._id.toString(), name: user.name, email: user.email, avatar: user.avatar, bio: user.bio },
+            user: {
+                id: updated.id,
+                name: updated.name,
+                email: updated.email,
+                avatar: updated.avatar,
+                bio: updated.bio,
+            },
         });
     } catch (error) {
         console.error('Update profile error:', error);
         return NextResponse.json({ success: false, error: 'Internal server error' }, { status: 500 });
     }
 }
-

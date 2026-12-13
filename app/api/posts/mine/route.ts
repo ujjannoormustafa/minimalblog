@@ -1,42 +1,37 @@
 import { NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
-import { verifyToken } from '@/lib/jwt';
-import { connectDB } from '@/lib/mongodb';
-import Post from '@/lib/models/Post';
-import mongoose from 'mongoose';
+import { createClient } from '@/lib/supabase/server';
+import { mapPostRow, POST_SELECT, SupabasePostRow } from '@/lib/supabase/posts';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
     try {
-        const cookieStore = await cookies();
-        const token = cookieStore.get('mb_token')?.value;
-        const payload = token ? verifyToken(token) : null;
+        const supabase = await createClient();
+        const {
+            data: { user },
+            error: authError,
+        } = await supabase.auth.getUser();
 
-        // Use a unique variable name to avoid any scope collision
-        const targetUserId = (payload as any)?.userId || (payload as any)?.id;
-
-        if (!payload || !targetUserId) {
-            console.log('Unauthorized in /mine: missing identifier');
+        if (authError || !user) {
             return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
         }
 
-        await connectDB();
+        const { data, error } = await supabase
+            .from('posts')
+            .select(POST_SELECT)
+            .eq('user_id', user.id)
+            .order('created_at', { ascending: false });
 
-        const isValidObjectId = mongoose.Types.ObjectId.isValid(targetUserId);
+        if (error) {
+            console.error('GET /api/posts/mine error:', error);
+            return NextResponse.json({ success: false, error: error.message || 'Failed to fetch posts' }, { status: 500 });
+        }
 
-        const query: any = {
-            $or: [
-                { userId: targetUserId },
-                ...(isValidObjectId ? [{ userId: new mongoose.Types.ObjectId(targetUserId) }] : [])
-            ]
-        };
-
-        const posts = await Post.find(query).sort({ createdAt: -1 }).lean();
-
+        const posts = ((data ?? []) as unknown as SupabasePostRow[]).map(mapPostRow);
         return NextResponse.json({ success: true, data: posts });
-    } catch (error: any) {
+    } catch (error: unknown) {
         console.error('GET /api/posts/mine error:', error);
-        return NextResponse.json({ success: false, error: error.message || 'Failed to fetch post' }, { status: 500 });
+        const message = error instanceof Error ? error.message : 'Failed to fetch posts';
+        return NextResponse.json({ success: false, error: message }, { status: 500 });
     }
 }

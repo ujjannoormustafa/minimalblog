@@ -1,19 +1,31 @@
 import { NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
-import { connectDB } from '@/lib/mongodb';
-import { verifyToken } from '@/lib/jwt';
-import Post from '@/lib/models/Post';
+import { createClient } from '@/lib/supabase/server';
+import { mapPostRow, POST_SELECT, SupabasePostRow } from '@/lib/supabase/posts';
 
-// GET /api/posts  — fetch all posts (optional ?category=X filter)
+// GET /api/posts — fetch all posts (optional ?category=X filter)
 export async function GET(request: Request) {
     try {
-        await connectDB();
+        const supabase = await createClient();
         const { searchParams } = new URL(request.url);
         const category = searchParams.get('category');
 
-        const filter = category && category !== 'All' ? { category } : {};
-        const posts = await Post.find(filter).sort({ createdAt: -1 }).lean();
+        let query = supabase
+            .from('posts')
+            .select(POST_SELECT)
+            .order('created_at', { ascending: false });
 
+        if (category && category !== 'All') {
+            query = query.eq('category', category);
+        }
+
+        const { data, error } = await query;
+
+        if (error) {
+            console.error('GET /api/posts error:', error);
+            return NextResponse.json({ success: false, error: 'Failed to fetch posts' }, { status: 500 });
+        }
+
+        const posts = ((data ?? []) as unknown as SupabasePostRow[]).map(mapPostRow);
         return NextResponse.json({ success: true, data: posts });
     } catch (error) {
         console.error('GET /api/posts error:', error);
@@ -24,39 +36,51 @@ export async function GET(request: Request) {
 // POST /api/posts — create a new post
 export async function POST(request: Request) {
     try {
-        const cookieStore = await cookies();
-        const token = cookieStore.get('mb_token')?.value;
-        const payload = token ? verifyToken(token) : null;
+        const supabase = await createClient();
+        const {
+            data: { user },
+            error: authError,
+        } = await supabase.auth.getUser();
 
-        await connectDB();
-        const body = await request.json();
-
-        // Debug logs
-        console.log('--- NEW POST REQUEST ---');
-        console.log('Body userId:', body.userId);
-        console.log('Payload userId:', payload?.userId);
-
-        // Calculate final userId with multiple fallbacks
-        let finalUserId = (payload && (payload as any).userId) || body.userId;
-
-        // If still null, try 'id' field from payload just in case
-        if (!finalUserId && payload) {
-            finalUserId = (payload as any).id;
+        if (authError || !user) {
+            return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
         }
 
-        console.log('Final userId decided:', finalUserId);
+        const body = await request.json();
 
-        const postData = {
-            ...body,
-            userId: finalUserId || null
-        };
+        const { data, error } = await supabase
+            .from('posts')
+            .insert({
+                title: body.title,
+                description: body.description,
+                content: body.content,
+                image: body.image,
+                category: body.category,
+                date: body.date,
+                read_time: body.readTime || '5 min read',
+                author: body.author,
+                author_avatar: body.authorAvatar || '',
+                featured: Boolean(body.featured),
+                user_id: user.id,
+            })
+            .select(POST_SELECT)
+            .single();
 
-        const post = await Post.create(postData);
-        console.log('Successfully saved post. ID:', post._id, 'userId:', post.userId);
+        if (error || !data) {
+            console.error('POST /api/posts error:', error);
+            return NextResponse.json(
+                { success: false, error: error?.message || 'Failed to create post' },
+                { status: 500 }
+            );
+        }
 
-        return NextResponse.json({ success: true, data: post }, { status: 201 });
-    } catch (error: any) {
+        return NextResponse.json(
+            { success: true, data: mapPostRow(data as unknown as SupabasePostRow) },
+            { status: 201 }
+        );
+    } catch (error: unknown) {
         console.error('POST /api/posts error:', error);
-        return NextResponse.json({ success: false, error: error.message || 'Failed to create post' }, { status: 500 });
+        const message = error instanceof Error ? error.message : 'Failed to create post';
+        return NextResponse.json({ success: false, error: message }, { status: 500 });
     }
 }
