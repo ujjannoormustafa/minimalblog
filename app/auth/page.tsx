@@ -105,9 +105,11 @@ export default function AuthPage() {
                             </div>
                         )}
                         <div>
-                            <label className="block text-xs font-semibold text-zinc-400 mb-1.5 uppercase tracking-widest">Email</label>
-                            <input id="auth-email" name="email" type="email" value={form.email} onChange={handle} required
-                                placeholder="you@example.com"
+                            <label className="block text-xs font-semibold text-zinc-400 mb-1.5 uppercase tracking-widest">
+                                {mode === 'login' ? 'Username or Email' : 'Email'}
+                            </label>
+                            <input id="auth-email" name="email" type={mode === 'login' ? 'text' : 'email'} value={form.email} onChange={handle} required
+                                placeholder={mode === 'login' ? 'noor or you@example.com' : 'you@example.com'}
                                 className="w-full bg-zinc-900 border border-zinc-700/60 rounded-xl px-4 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30 transition-all" />
                         </div>
                         <div>

@@ -6,12 +6,28 @@ export async function POST(request: Request) {
         const { email, password } = await request.json();
 
         if (!email?.trim() || !password?.trim()) {
-            return NextResponse.json({ success: false, error: 'Email and password are required.' }, { status: 400 });
+            return NextResponse.json({ success: false, error: 'Email/username and password are required.' }, { status: 400 });
         }
 
         const supabase = await createClient();
+        const identifier = email.trim().toLowerCase();
+        let resolvedEmail = identifier;
+
+        if (!identifier.includes('@')) {
+            const { data: matchedProfile } = await supabase
+                .from('profiles')
+                .select('email')
+                .ilike('name', identifier)
+                .maybeSingle();
+
+            if (!matchedProfile?.email) {
+                return NextResponse.json({ success: false, error: 'Invalid username or password.' }, { status: 401 });
+            }
+            resolvedEmail = matchedProfile.email;
+        }
+
         const { data, error } = await supabase.auth.signInWithPassword({
-            email: email.trim().toLowerCase(),
+            email: resolvedEmail,
             password,
         });
 
